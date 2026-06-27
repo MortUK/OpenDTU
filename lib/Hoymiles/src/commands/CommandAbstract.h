@@ -9,6 +9,7 @@
 #define RF_LEN 32
 #define MAX_RESEND_COUNT 4 // Used if all packages are missing
 #define MAX_RETRANSMIT_COUNT 5 // Used to send the retransmit package
+#define MAX_RETRANSMIT_COUNT_HMS_4T 20 // Newer 1164a0 HMS-4T units often need more fragment re-requests
 
 class InverterAbstract;
 
@@ -73,6 +74,8 @@ protected:
     uint64_t _routerAddress;
 
     InverterAbstract* _inv;
+
+    bool isNewerHms4tTarget() const;
 
 private:
     void setTargetAddress(const uint64_t address);

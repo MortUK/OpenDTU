@@ -13,6 +13,19 @@
 #undef TAG
 static const char* TAG = "hoymiles";
 
+static uint8_t getHoymilesFragmentId(const fragment_t& fragment)
+{
+    if (fragment.len <= 9) {
+        return 0;
+    }
+    return fragment.fragment[9] & 0x7F;
+}
+
+static bool isHoymilesLastFragment(const fragment_t& fragment)
+{
+    return fragment.len > 9 && (fragment.fragment[9] & 0x80);
+}
+
 constexpr CountryFrequencyDefinition_t make_value(FrequencyBand_t Band, uint32_t Freq_Legal_Min, uint32_t Freq_Legal_Max, uint32_t Freq_Default, uint32_t Freq_StartUp)
 {
     // frequency can not be lower than actual initailized base freq + 250000
@@ -130,60 +143,100 @@ void HoymilesRadio_CMT::loop()
         }
     }
 
-    if (_packetReceived) {
+    bool packetPending = _packetReceived;
+    if (!packetPending && _radio->rxFifoAvailable()) {
+        packetPending = true;
+    }
+
+    if (packetPending) {
         ESP_LOGV(TAG, "Interrupt received");
-        while (_radio->available()) {
-            if (_rxBuffer.size() > FRAGMENT_BUFFER_SIZE) {
+        while (_radio->rxFifoAvailable()) {
+            if (_rxBuffer.size() >= FRAGMENT_BUFFER_SIZE) {
                 ESP_LOGE(TAG, "CMT2300A: Buffer full");
                 _radio->flush_rx();
-                continue;
+                break;
             }
 
             fragment_t f;
             memset(f.fragment, 0xcc, MAX_RF_PAYLOAD_SIZE);
-            f.len = std::min<uint8_t>(_radio->getDynamicPayloadSize(), MAX_RF_PAYLOAD_SIZE);
+            const uint8_t packetLen = _radio->getDynamicPayloadSize();
+            f.len = std::min<uint8_t>(packetLen, MAX_RF_PAYLOAD_SIZE);
             f.channel = _radio->getChannel();
             f.rssi = _radio->getRssiDBm();
             f.wasReceived = false;
             f.mainCmd = 0x00;
             _radio->read(f.fragment, f.len);
+            const bool crcOk = f.len > 0 && checkFragmentCrc(f);
+            ESP_LOGD(TAG, "CMT RX raw %.2f MHz len=%" PRIu8 " fifo_len=%" PRIu8 " rssi=%" PRId8 " dBm crc8=%s frag=%" PRIu8 "%s --> %s",
+                getFrequencyFromChannel(f.channel) / 1000000.0,
+                f.len,
+                packetLen,
+                f.rssi,
+                crcOk ? "ok" : "fail",
+                getHoymilesFragmentId(f),
+                isHoymilesLastFragment(f) ? " last" : "",
+                Utils::dumpArray(f.fragment, f.len).c_str());
             _rxBuffer.push(f);
         }
         _radio->flush_rx();
         _packetReceived = false;
 
-    } else {
-        // Perform package parsing only if no packages are received
-        if (!_rxBuffer.empty()) {
-            fragment_t f = _rxBuffer.back();
-            if (checkFragmentCrc(f)) {
+    }
 
-                const serial_u dtuId = convertSerialToRadioId(_dtuSerial);
+    while (!_rxBuffer.empty()) {
+        fragment_t f = _rxBuffer.front();
+        const bool crcOk = f.len > 0 && checkFragmentCrc(f);
+        if (crcOk) {
 
-                // The CMT RF module does not filter foreign packages by itself.
-                // Has to be done manually here.
-                if (memcmp(&f.fragment[5], &dtuId.b[1], 4) == 0) {
+            const serial_u dtuId = convertSerialToRadioId(_dtuSerial);
 
-                    std::shared_ptr<InverterAbstract> inv = Hoymiles.getInverterByFragment(f);
+            // The CMT RF module does not filter foreign packages by itself.
+            // Has to be done manually here.
+            if (f.len > 8 && memcmp(&f.fragment[5], &dtuId.b[1], 4) == 0) {
 
-                    if (nullptr != inv) {
-                        // Save packet in inverter rx buffer
-                        ESP_LOGD(TAG, "RX %.2f MHz --> %s | %" PRId8 " dBm",
-                            getFrequencyFromChannel(f.channel) / 1000000.0, Utils::dumpArray(f.fragment, f.len).c_str(), f.rssi);
+                std::shared_ptr<InverterAbstract> inv = Hoymiles.getInverterByFragment(f);
 
-                        inv->addRxFragment(f.fragment, f.len, f.rssi);
-                    } else {
-                        ESP_LOGE(TAG, "Inverter Not found!");
-                    }
+                if (nullptr != inv) {
+                    // Save packet in inverter rx buffer
+                    ESP_LOGD(TAG, "RX %.2f MHz len=%" PRIu8 " frag=%" PRIu8 "%s --> %s | %" PRId8 " dBm",
+                        getFrequencyFromChannel(f.channel) / 1000000.0,
+                        f.len,
+                        getHoymilesFragmentId(f),
+                        isHoymilesLastFragment(f) ? " last" : "",
+                        Utils::dumpArray(f.fragment, f.len).c_str(),
+                        f.rssi);
+
+                    inv->addRxFragment(f.fragment, f.len, f.rssi);
+                } else {
+                    ESP_LOGE(TAG, "Inverter not found for CMT frame len=%" PRIu8 " frag=%" PRIu8 " src=%02X%02X%02X%02X",
+                        f.len,
+                        getHoymilesFragmentId(f),
+                        f.len > 4 ? f.fragment[1] : 0,
+                        f.len > 4 ? f.fragment[2] : 0,
+                        f.len > 4 ? f.fragment[3] : 0,
+                        f.len > 4 ? f.fragment[4] : 0);
                 }
-
             } else {
-                ESP_LOGW(TAG, "Frame kaputt"); // ;-)
+                ESP_LOGD(TAG, "CMT frame ignored: not addressed to this DTU len=%" PRIu8 " frag=%" PRIu8 " dst=%02X%02X%02X%02X",
+                    f.len,
+                    getHoymilesFragmentId(f),
+                    f.len > 8 ? f.fragment[5] : 0,
+                    f.len > 8 ? f.fragment[6] : 0,
+                    f.len > 8 ? f.fragment[7] : 0,
+                    f.len > 8 ? f.fragment[8] : 0);
             }
 
-            // Remove paket from buffer even it was corrupted
-            _rxBuffer.pop();
+        } else {
+            ESP_LOGW(TAG, "Frame kaputt len=%" PRIu8 " rssi=%" PRId8 " dBm frag=%" PRIu8 "%s raw=%s",
+                f.len,
+                f.rssi,
+                getHoymilesFragmentId(f),
+                isHoymilesLastFragment(f) ? " last" : "",
+                Utils::dumpArray(f.fragment, f.len).c_str());
         }
+
+        // Remove packet from buffer even if it was corrupted
+        _rxBuffer.pop();
     }
 
     handleReceivedPackage();

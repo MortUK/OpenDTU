@@ -27,6 +27,10 @@ ID   Target Addr   Source Addr   Idx  DT   ?    Time          Gap             Pa
 */
 #include "MultiDataCommand.h"
 #include "crc.h"
+#include <esp_log.h>
+
+#undef TAG
+static const char* TAG = "hoymiles";
 
 MultiDataCommand::MultiDataCommand(InverterAbstract* inv, const uint64_t router_address, const uint8_t data_type, const time_t time)
     : CommandAbstract(inv, router_address)
@@ -106,7 +110,16 @@ bool MultiDataCommand::handleResponse(const fragment_t fragment[], const uint8_t
         }
     }
 
-    return crc == crcRcv;
+    const bool crcOk = crc == crcRcv;
+    ESP_LOGD(TAG, "%s CRC16 %s fragments=%" PRIu8 " calc=0x%04" PRIX16 " recv=0x%04" PRIX16 " bytes=%" PRIu8,
+        getCommandName().c_str(),
+        crcOk ? "ok" : "fail",
+        max_fragment_id,
+        crc,
+        crcRcv,
+        getTotalFragmentSize(fragment, max_fragment_id));
+
+    return crcOk;
 }
 
 void MultiDataCommand::udpateCRC()

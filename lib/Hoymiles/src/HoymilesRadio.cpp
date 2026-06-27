@@ -58,11 +58,15 @@ void HoymilesRadio::sendLastPacketAgain()
 void HoymilesRadio::handleReceivedPackage()
 {
     if (_busyFlag && _rxTimeout.occured()) {
-        ESP_LOGI(TAG, "RX Period End");
+        CommandAbstract* cmd = _commandQueue.front().get();
+        ESP_LOGI(TAG, "RX Period End command=%s target=%012" PRIx64 " timeout=%" PRIu32 "ms send_count=%" PRIu8,
+            cmd->getCommandName().c_str(),
+            cmd->getTargetAddress(),
+            cmd->getTimeout(),
+            cmd->getSendCount());
         std::shared_ptr<InverterAbstract> inv = Hoymiles.getInverterBySerial(_commandQueue.front().get()->getTargetAddress());
 
         if (nullptr != inv) {
-            CommandAbstract* cmd = _commandQueue.front().get();
             uint8_t verifyResult = inv->verifyAllFragments(*cmd);
             if (verifyResult == FRAGMENT_ALL_MISSING_RESEND) {
                 ESP_LOGW(TAG, "Nothing received, resend whole request");

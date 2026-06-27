@@ -134,6 +134,9 @@ uint8_t CommandAbstract::getMaxResendCount() const
 
 uint8_t CommandAbstract::getMaxRetransmitCount() const
 {
+    if (isNewerHms4tTarget()) {
+        return MAX_RETRANSMIT_COUNT_HMS_4T;
+    }
     return MAX_RETRANSMIT_COUNT;
 }
 
@@ -141,4 +144,9 @@ bool CommandAbstract::areSameParameter(CommandAbstract* other)
 {
     return this->getCommandName() == other->getCommandName()
         && this->_targetAddress == other->getTargetAddress();
+}
+
+bool CommandAbstract::isNewerHms4tTarget() const
+{
+    return ((_targetAddress >> 24) & 0xFFFFFF) == 0x1164A0;
 }

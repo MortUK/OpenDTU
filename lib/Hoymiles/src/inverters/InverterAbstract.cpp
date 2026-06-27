@@ -222,6 +222,14 @@ void InverterAbstract::addRxFragment(const uint8_t fragment[], const uint8_t len
         return;
     }
 
+    ESP_LOGD(TAG, "RX fragment serial=%s main=0x%02X id=%" PRIu8 "%s payload_len=%" PRIu8 " rssi=%" PRId8 " dBm",
+        serialString().c_str(),
+        fragment[0],
+        fragmentId,
+        (fragmentCount & 0x80) ? " last" : "",
+        len - 11,
+        rssi);
+
     memcpy(_rxFragmentBuffer[fragmentId - 1].fragment, &fragment[10], len - 11);
     _rxFragmentBuffer[fragmentId - 1].len = len - 11;
     _rxFragmentBuffer[fragmentId - 1].mainCmd = fragment[0];
@@ -235,14 +243,31 @@ void InverterAbstract::addRxFragment(const uint8_t fragment[], const uint8_t len
     if ((fragmentCount & 0b10000000) == 0b10000000) {
         _rxFragmentMaxPacketId = fragmentId;
     }
+
+    ESP_LOGD(TAG, "RX reassembly serial=%s last_seen=%" PRIu8 " max=%" PRIu8 " retransmits=%" PRIu8,
+        serialString().c_str(),
+        _rxFragmentLastPacketId,
+        _rxFragmentMaxPacketId,
+        _rxFragmentRetransmitCnt);
 }
 
 // Returns Zero on Success or the Fragment ID for retransmit or error code
 uint8_t InverterAbstract::verifyAllFragments(CommandAbstract& cmd)
 {
+    ESP_LOGD(TAG, "Verify fragments serial=%s command=%s last_seen=%" PRIu8 " max=%" PRIu8 " retransmits=%" PRIu8,
+        serialString().c_str(),
+        cmd.getCommandName().c_str(),
+        _rxFragmentLastPacketId,
+        _rxFragmentMaxPacketId,
+        _rxFragmentRetransmitCnt);
+
     // All missing
     if (_rxFragmentLastPacketId == 0) {
-        ESP_LOGW(TAG, "All missing");
+        ESP_LOGW(TAG, "All missing serial=%s command=%s send_count=%" PRIu8 "/%" PRIu8,
+            serialString().c_str(),
+            cmd.getCommandName().c_str(),
+            cmd.getSendCount(),
+            cmd.getMaxResendCount());
         if (cmd.getSendCount() <= cmd.getMaxResendCount()) {
             return FRAGMENT_ALL_MISSING_RESEND;
         } else {
@@ -253,7 +278,12 @@ uint8_t InverterAbstract::verifyAllFragments(CommandAbstract& cmd)
 
     // Last fragment is missing (the one with 0x80)
     if (_rxFragmentMaxPacketId == 0) {
-        ESP_LOGW(TAG, "Last missing");
+        ESP_LOGW(TAG, "Last missing serial=%s command=%s last_seen=%" PRIu8 " retransmits=%" PRIu8 "/%" PRIu8,
+            serialString().c_str(),
+            cmd.getCommandName().c_str(),
+            _rxFragmentLastPacketId,
+            _rxFragmentRetransmitCnt,
+            cmd.getMaxRetransmitCount());
         if (_rxFragmentRetransmitCnt++ < cmd.getMaxRetransmitCount()) {
             return _rxFragmentLastPacketId + 1;
         } else {
@@ -265,7 +295,13 @@ uint8_t InverterAbstract::verifyAllFragments(CommandAbstract& cmd)
     // Middle fragment is missing
     for (uint8_t i = 0; i < _rxFragmentMaxPacketId - 1; i++) {
         if (!_rxFragmentBuffer[i].wasReceived) {
-            ESP_LOGW(TAG, "Middle missing");
+            ESP_LOGW(TAG, "Middle missing serial=%s command=%s missing=%" PRIu8 " max=%" PRIu8 " retransmits=%" PRIu8 "/%" PRIu8,
+                serialString().c_str(),
+                cmd.getCommandName().c_str(),
+                i + 1,
+                _rxFragmentMaxPacketId,
+                _rxFragmentRetransmitCnt,
+                cmd.getMaxRetransmitCount());
             if (_rxFragmentRetransmitCnt++ < cmd.getMaxRetransmitCount()) {
                 return i + 1;
             } else {
